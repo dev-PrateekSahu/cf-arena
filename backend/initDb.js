@@ -2,7 +2,7 @@ import pool from "./db.js";
 
 async function initDb() {
   try {
-    // 1. Problems table 
+    // 1. Problems table
     await pool.query(`
       CREATE TABLE IF NOT EXISTS problems (
         contest_id INT NOT NULL,
@@ -35,6 +35,18 @@ async function initDb() {
         cf_verified BOOLEAN NOT NULL DEFAULT FALSE,
         elo INT NOT NULL DEFAULT 1200,
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    // 3. Pending Codeforces handle verification challenges
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS cf_verifications (
+        user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        cf_handle VARCHAR(50) NOT NULL,
+        contest_id INT NOT NULL,
+        problem_index VARCHAR(10) NOT NULL,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL
       );
     `);
 
