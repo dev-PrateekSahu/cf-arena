@@ -2,6 +2,7 @@ import pool from "./db.js";
 
 async function initDb() {
   try {
+    // 1. Problems table 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS problems (
         contest_id INT NOT NULL,
@@ -23,9 +24,23 @@ async function initDb() {
       ON problems USING GIN (tags);
     `);
 
-    console.log("problems table and indexes created!");
+    // 2. Users table 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id SERIAL PRIMARY KEY,
+        username VARCHAR(50) UNIQUE NOT NULL,
+        email VARCHAR(255) UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        cf_handle VARCHAR(50) UNIQUE,
+        cf_verified BOOLEAN NOT NULL DEFAULT FALSE,
+        elo INT NOT NULL DEFAULT 1200,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    console.log("All tables and indexes are ready!");
   } catch (err) {
-    console.error("Failed to create table:", err.message);
+    console.error("Failed to initialize database:", err.message);
   } finally {
     await pool.end();
   }

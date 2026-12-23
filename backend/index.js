@@ -1,8 +1,15 @@
 import express from "express";
 import pool from "./db.js";
+import authRoutes from "./routes/auth.js";
 
 const app = express();
 const PORT = 3000;
+
+// Parse incoming JSON request bodies
+app.use(express.json());
+
+// Mount auth routes under /api/auth
+app.use("/api/auth", authRoutes);
 
 app.get("/health", (req, res) => {
   res.json({ status: "ok", message: "CF Arena API is running" });
