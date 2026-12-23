@@ -1,0 +1,75 @@
+import express from "express";
+import pool from "./db.js";
+
+const app = express();
+const PORT = 3000;
+
+app.get("/health", (req, res) => {
+  res.json({ status: "ok", message: "CF Arena API is running" });
+});
+
+app.get("/api/problems", async (req, res) => {
+  try {
+    const tag = req.query.tag;
+
+    let minRating = 800;
+    if (req.query.minRating !== undefined) {
+      const parsed = Number(req.query.minRating);
+      if (!Number.isNaN(parsed)) {
+        minRating = parsed;
+      }
+    }
+
+    let maxRating = 3500;
+    if (req.query.maxRating !== undefined) {
+      const parsed = Number(req.query.maxRating);
+      if (!Number.isNaN(parsed)) {
+        maxRating = parsed;
+      }
+    }
+
+    let limit = 10;
+    if (req.query.limit !== undefined) {
+      const parsed = Number(req.query.limit);
+      if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 100) {
+        limit = parsed;
+      }
+    }
+
+    let result;
+
+    if (tag !== undefined && tag.trim() !== "") {
+      const query = `
+        SELECT contest_id, problem_index, name, rating, tags
+        FROM problems
+        WHERE rating >= $1 AND rating <= $2 AND tags @> $3
+        ORDER BY contest_id DESC, problem_index ASC
+        LIMIT $4;
+      `;
+      const values = [minRating, maxRating, [tag.trim()], limit];
+      result = await pool.query(query, values);
+    } else {
+      const query = `
+        SELECT contest_id, problem_index, name, rating, tags
+        FROM problems
+        WHERE rating >= $1 AND rating <= $2
+        ORDER BY contest_id DESC, problem_index ASC
+        LIMIT $3;
+      `;
+      const values = [minRating, maxRating, limit];
+      result = await pool.query(query, values);
+    }
+
+    res.json({
+      count: result.rows.length,
+      problems: result.rows,
+    });
+  } catch (err) {
+    console.error("Database query failed:", err.message);
+    res.status(500).json({ error: "Failed to fetch problems from database" });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Server running at http://localhost:${PORT}`);
+});
