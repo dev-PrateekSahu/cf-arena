@@ -1,4 +1,4 @@
-import pool from "./db.js";
+import pool from "../config/db.js";
 
 async function syncProblems() {
   const url = "https://codeforces.com/api/problemset.problems";
