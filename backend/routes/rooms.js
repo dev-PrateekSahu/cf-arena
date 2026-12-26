@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import pool from "../config/db.js";
 import redis from "../config/redis.js";
 import requireAuth from "../middleware/auth.js";
+import { getCombinedSolvedSet } from "../services/cfService.js";
 
 const router = express.Router();
 
@@ -19,6 +20,7 @@ function generateRoomCode() {
   return code;
 }
 
+// POST /api/rooms — Create room
 router.post("/", requireAuth, async (req, res) => {
   try {
     // 1. Check in PostgreSQL that this logged-in user has a verified Codeforces handle
@@ -408,6 +410,221 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
     console.error("Failed to leave room:", err.message);
     return res.status(500).json({
       error: "Internal server error while leaving room",
+    });
+  }
+});
+
+
+// POST /api/rooms/:code/start — Host starts the battle, picks unseen problems, and creates a permanent match
+router.post("/:code/start", requireAuth, async (req, res) => {
+  try {
+    const code = req.params.code.trim().toUpperCase();
+    const roomKey = `room:${code}`;
+    const playersKey = `room:${code}:players`;
+
+    // 1. Load room from Redis
+    const roomData = await redis.hgetall(roomKey);
+    if (Object.keys(roomData).length === 0) {
+      return res.status(404).json({
+        error: "Room not found or has expired",
+      });
+    }
+
+    // 2. Only the host can start the match, and only while WAITING
+    if (Number(roomData.hostId) !== req.user.userId) {
+      return res.status(403).json({
+        error: "Only the room host can start the match",
+      });
+    }
+
+    if (roomData.status !== "WAITING") {
+      return res.status(400).json({
+        error: `Cannot start room because its status is '${roomData.status}'`,
+      });
+    }
+
+    // 3. Make sure at least 2 players are in the lobby
+    const rawPlayerIds = await redis.smembers(playersKey);
+    if (rawPlayerIds.length < 2) {
+      return res.status(400).json({
+        error: "At least 2 players are required to start a match",
+      });
+    }
+
+    const playerIds = rawPlayerIds.map((id) => Number(id));
+
+    // 4. Load all players' verified CF handles and current Elo from PostgreSQL
+    const playersRes = await pool.query(
+      `
+        SELECT id, username, cf_handle, elo
+        FROM users
+        WHERE id = ANY($1::int[])
+        ORDER BY id ASC;
+      `,
+      [playerIds]
+    );
+
+    const players = playersRes.rows;
+    if (players.length < 2) {
+      return res.status(400).json({
+        error: "Could not load at least 2 valid players for this room",
+      });
+    }
+
+    // 5. Fetch the union of all players' solved Codeforces problems (via Redis cache)
+    const cfHandles = players.map((p) => p.cf_handle);
+    let bannedSet;
+    try {
+      bannedSet = await getCombinedSolvedSet(cfHandles);
+    } catch (cfErr) {
+      console.error("Failed to fetch CF solved problems:", cfErr.message);
+      return res.status(502).json({
+        error: "Could not fetch players' solved problems from Codeforces. Please try again shortly",
+      });
+    }
+
+    const bannedProblems = Array.from(bannedSet);
+
+    // 6. Parse room filter settings from Redis strings back into real types
+    const mode = roomData.mode;
+    const minRating = Number(roomData.minRating);
+    const maxRating = Number(roomData.maxRating);
+    const problemCount = Number(roomData.problemCount);
+    const durationMinutes = Number(roomData.durationMinutes);
+
+    let tags = [];
+    try {
+      tags = JSON.parse(roomData.tags || "[]");
+    } catch {
+      tags = [];
+    }
+
+    // 7. Pick random unseen problems matching rating + tags from PostgreSQL
+    const problemQuery = `
+      SELECT contest_id, problem_index, name, rating, tags
+      FROM problems
+      WHERE rating >= $1
+        AND rating <= $2
+        AND NOT ((contest_id || '-' || problem_index) = ANY($3::text[]))
+        AND (cardinality($4::text[]) = 0 OR tags && $4::text[])
+      ORDER BY RANDOM()
+      LIMIT $5;
+    `;
+
+    const problemsRes = await pool.query(problemQuery, [
+      minRating,
+      maxRating,
+      bannedProblems,
+      tags,
+      problemCount,
+    ]);
+
+    const selectedProblems = problemsRes.rows;
+
+    // If not enough unseen problems exist, stop cleanly and tell the host why
+    if (selectedProblems.length < problemCount) {
+      return res.status(409).json({
+        error: `Only ${selectedProblems.length} unseen problems matched your filters, but ${problemCount} were requested. Try widening the rating range, removing tags, or lowering problemCount.`,
+        found: selectedProblems.length,
+        requested: problemCount,
+      });
+    }
+
+    // Sort selected problems from easiest to hardest so points scale cleanly
+    selectedProblems.sort((a, b) => (a.rating || 0) - (b.rating || 0));
+
+    // 8. Save match + participants + problems atomically using a PostgreSQL transaction
+    const client = await pool.connect();
+    let match;
+    const matchProblems = [];
+
+    try {
+      await client.query("BEGIN");
+
+      // 8a. Create the match row
+      const matchRes = await client.query(
+        `
+          INSERT INTO matches (room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at)
+          VALUES ($1, $2, FALSE, 'ACTIVE', $3, NOW(), NOW() + ($3 * INTERVAL '1 minute'))
+          RETURNING id, room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at;
+        `,
+        [code, mode, durationMinutes]
+      );
+      match = matchRes.rows[0];
+
+      // 8b. Insert all players into match_participants
+      for (const player of players) {
+        await client.query(
+          `
+            INSERT INTO match_participants (match_id, user_id, score, elo_before)
+            VALUES ($1, $2, 0, $3);
+          `,
+          [match.id, player.id, player.elo]
+        );
+      }
+
+      // 8c. Insert all selected problems into match_problems
+      for (let i = 0; i < selectedProblems.length; i++) {
+        const prob = selectedProblems[i];
+        const points = mode === "lockout" ? (i + 1) * 100 : 1;
+
+        await client.query(
+          `
+            INSERT INTO match_problems (match_id, contest_id, problem_index, points)
+            VALUES ($1, $2, $3, $4);
+          `,
+          [match.id, prob.contest_id, prob.problem_index, points]
+        );
+
+        matchProblems.push({
+          contest_id: prob.contest_id,
+          problem_index: prob.problem_index,
+          name: prob.name,
+          rating: prob.rating,
+          tags: prob.tags,
+          points: points,
+          url: `https://codeforces.com/contest/${prob.contest_id}/problem/${prob.problem_index}`,
+          solved_by_user_id: null,
+          solved_at: null,
+        });
+      }
+
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK");
+      throw txErr;
+    } finally {
+      client.release();
+    }
+
+    // 9. Mark the Redis room as ACTIVE and link the permanent matchId
+    const activeTtlSeconds = (durationMinutes + 30) * 60;
+    await redis.hset(roomKey, {
+      status: "ACTIVE",
+      matchId: String(match.id),
+    });
+    await redis.expire(roomKey, activeTtlSeconds);
+    await redis.expire(playersKey, activeTtlSeconds);
+
+    // 10. Return the live match details
+    return res.status(201).json({
+      message: "Match started successfully!",
+      match: {
+        ...match,
+        players: players.map((p) => ({
+          id: p.id,
+          username: p.username,
+          cf_handle: p.cf_handle,
+          elo: p.elo,
+          score: 0,
+        })),
+        problems: matchProblems,
+      },
+    });
+  } catch (err) {
+    console.error("Failed to start match:", err.message);
+    return res.status(500).json({
+      error: "Internal server error while starting match",
     });
   }
 });
