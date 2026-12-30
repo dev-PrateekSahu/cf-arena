@@ -25,7 +25,6 @@ function generateRoomCode() {
 // POST /api/rooms — Create room
 router.post("/", requireAuth, async (req, res) => {
   try {
-    // 1. Check in PostgreSQL that this logged-in user has a verified Codeforces handle
     const userRes = await pool.query(
       "SELECT id, username, cf_handle, cf_verified, elo FROM users WHERE id = $1;",
       [req.user.userId]
@@ -43,7 +42,6 @@ router.post("/", requireAuth, async (req, res) => {
       });
     }
 
-    // 2. Read room settings (if req.body is empty, fall back to an empty object so defaults apply)
     const body = req.body || {};
 
     const mode = body.mode !== undefined ? String(body.mode).trim().toLowerCase() : "lockout";
@@ -89,7 +87,6 @@ router.post("/", requireAuth, async (req, res) => {
       });
     }
 
-    // Validate optional tags array
     let tags = [];
     if (body.tags !== undefined) {
       if (!Array.isArray(body.tags)) {
@@ -110,7 +107,6 @@ router.post("/", requireAuth, async (req, res) => {
       }
     }
 
-    // 3. Generate a unique 6-character code that doesn't already exist in Redis
     let code = null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const candidate = generateRoomCode();
@@ -131,7 +127,6 @@ router.post("/", requireAuth, async (req, res) => {
     const playersKey = `room:${code}:players`;
     const createdAt = new Date().toISOString();
 
-    // 4. Save room settings as a Redis Hash (all values stored as strings)
     await redis.hset(roomKey, {
       code: code,
       hostId: String(host.id),
@@ -146,20 +141,17 @@ router.post("/", requireAuth, async (req, res) => {
       createdAt: createdAt,
     });
 
-    // 5. Add the host into the room's Redis Set of players
     await redis.sadd(playersKey, String(host.id));
-
-    // 6. Attach a 1-hour auto-delete timer to BOTH keys
     await redis.expire(roomKey, ROOM_TTL_SECONDS);
     await redis.expire(playersKey, ROOM_TTL_SECONDS);
 
-    // 7. Send back a clean JSON response with proper types
     return res.status(201).json({
       message: "Room created successfully",
       room: {
         code: code,
         hostId: host.id,
         status: "WAITING",
+        matchId: null,
         mode: mode,
         minRating: minRating,
         maxRating: maxRating,
@@ -192,20 +184,15 @@ async function getRoomDetails(code) {
   const roomKey = `room:${code}`;
   const playersKey = `room:${code}:players`;
 
-  // 1. Fetch room Hash from Redis (returns {} if missing or expired)
   const roomData = await redis.hgetall(roomKey);
   if (Object.keys(roomData).length === 0) {
     return null;
   }
 
-  // 2. Fetch player IDs from Redis Set and remaining TTL
   const rawPlayerIds = await redis.smembers(playersKey);
   const ttl = await redis.ttl(roomKey);
-
-  // Convert string IDs from Redis ("1", "2") into integers ([1, 2])
   const playerIds = rawPlayerIds.map((id) => Number(id));
 
-  // 3. Load all players' public info from PostgreSQL in one single query
   let players = [];
   if (playerIds.length > 0) {
     const playersRes = await pool.query(
@@ -220,7 +207,6 @@ async function getRoomDetails(code) {
     players = playersRes.rows;
   }
 
-  // Safely parse tags JSON string back into an array
   let tags = [];
   try {
     tags = JSON.parse(roomData.tags || "[]");
@@ -232,6 +218,7 @@ async function getRoomDetails(code) {
     code: roomData.code,
     hostId: Number(roomData.hostId),
     status: roomData.status,
+    matchId: roomData.matchId ? Number(roomData.matchId) : null,
     mode: roomData.mode,
     minRating: Number(roomData.minRating),
     maxRating: Number(roomData.maxRating),
@@ -269,7 +256,6 @@ router.get("/:code", requireAuth, async (req, res) => {
 // POST /api/rooms/:code/join — Join an existing waiting room
 router.post("/:code/join", requireAuth, async (req, res) => {
   try {
-    // 1. Make sure the joining player has a verified Codeforces handle
     const userRes = await pool.query(
       "SELECT id, cf_handle, cf_verified FROM users WHERE id = $1;",
       [req.user.userId]
@@ -286,7 +272,6 @@ router.post("/:code/join", requireAuth, async (req, res) => {
       });
     }
 
-    // 2. Check that the room exists in Redis
     const code = req.params.code.trim().toUpperCase();
     const roomKey = `room:${code}`;
     const playersKey = `room:${code}:players`;
@@ -298,14 +283,12 @@ router.post("/:code/join", requireAuth, async (req, res) => {
       });
     }
 
-    // 3. Only allow joining while the lobby is still WAITING
     if (roomData.status !== "WAITING") {
       return res.status(400).json({
         error: `Cannot join room because its status is '${roomData.status}'`,
       });
     }
 
-    // 4. If this player is already in the room, return cleanly (checked BEFORE full check!)
     const alreadyInRoom = await redis.sismember(playersKey, String(user.id));
     if (alreadyInRoom === 1) {
       const room = await getRoomDetails(code);
@@ -315,7 +298,6 @@ router.post("/:code/join", requireAuth, async (req, res) => {
       });
     }
 
-    // 5. Check room capacity
     const currentPlayerCount = await redis.scard(playersKey);
     const maxPlayers = Number(roomData.maxPlayers);
     if (currentPlayerCount >= maxPlayers) {
@@ -324,12 +306,10 @@ router.post("/:code/join", requireAuth, async (req, res) => {
       });
     }
 
-    // 6. Add the player to the room Set and refresh the 1-hour expiry on BOTH keys
     await redis.sadd(playersKey, String(user.id));
     await redis.expire(roomKey, ROOM_TTL_SECONDS);
     await redis.expire(playersKey, ROOM_TTL_SECONDS);
 
-    // 7. Broadcast update and return the updated room with all players
     const updatedRoom = await getRoomDetails(code);
     getIO().to(`room:${code}`).emit("room:updated", {
       room: updatedRoom,
@@ -354,7 +334,6 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
     const roomKey = `room:${code}`;
     const playersKey = `room:${code}:players`;
 
-    // 1. Check that the room exists
     const roomData = await redis.hgetall(roomKey);
     if (Object.keys(roomData).length === 0) {
       return res.status(404).json({
@@ -362,14 +341,12 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
       });
     }
 
-    // 2. Only allow leaving while the room is still in the WAITING lobby
     if (roomData.status !== "WAITING") {
       return res.status(400).json({
         error: `Cannot leave room because its status is '${roomData.status}'`,
       });
     }
 
-    // 3. Make sure this user is actually in the room
     const userIdStr = String(req.user.userId);
     const isMember = await redis.sismember(playersKey, userIdStr);
     if (isMember === 0) {
@@ -378,13 +355,9 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
       });
     }
 
-    // 4. Remove the player from the Redis Set
     await redis.srem(playersKey, userIdStr);
-
-    // 5. Check who is left
     const remainingPlayers = await redis.smembers(playersKey);
 
-    // Case A: Nobody left -> delete both keys immediately and notify subscribers
     if (remainingPlayers.length === 0) {
       await redis.del(roomKey, playersKey);
       getIO().to(`room:${code}`).emit("room:closed", {
@@ -397,7 +370,6 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
       });
     }
 
-    // Case B: The host left -> transfer host to one of the remaining players
     let hostTransferred = false;
     if (Number(roomData.hostId) === req.user.userId) {
       const newHostId = remainingPlayers[0];
@@ -405,7 +377,6 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
       hostTransferred = true;
     }
 
-    // Case C (and B): Broadcast updated room state and respond
     const updatedRoom = await getRoomDetails(code);
     getIO().to(`room:${code}`).emit("room:updated", {
       room: updatedRoom,
@@ -434,7 +405,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
     const roomKey = `room:${code}`;
     const playersKey = `room:${code}:players`;
 
-    // 1. Load room from Redis
     const roomData = await redis.hgetall(roomKey);
     if (Object.keys(roomData).length === 0) {
       return res.status(404).json({
@@ -442,7 +412,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       });
     }
 
-    // 2. Only the host can start the match, and only while WAITING
     if (Number(roomData.hostId) !== req.user.userId) {
       return res.status(403).json({
         error: "Only the room host can start the match",
@@ -455,7 +424,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       });
     }
 
-    // 3. Make sure at least 2 players are in the lobby
     const rawPlayerIds = await redis.smembers(playersKey);
     if (rawPlayerIds.length < 2) {
       return res.status(400).json({
@@ -465,7 +433,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
 
     const playerIds = rawPlayerIds.map((id) => Number(id));
 
-    // 4. Load all players' verified CF handles and current Elo from PostgreSQL
     const playersRes = await pool.query(
       `
         SELECT id, username, cf_handle, elo
@@ -483,7 +450,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       });
     }
 
-    // 5. Fetch the union of all players' solved Codeforces problems (via Redis cache)
     const cfHandles = players.map((p) => p.cf_handle);
     let bannedSet;
     try {
@@ -497,7 +463,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
 
     const bannedProblems = Array.from(bannedSet);
 
-    // 6. Parse room filter settings from Redis strings back into real types
     const mode = roomData.mode;
     const minRating = Number(roomData.minRating);
     const maxRating = Number(roomData.maxRating);
@@ -511,7 +476,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       tags = [];
     }
 
-    // 7. Pick random unseen problems matching rating + tags from PostgreSQL
     const problemQuery = `
       SELECT contest_id, problem_index, name, rating, tags
       FROM problems
@@ -533,7 +497,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
 
     const selectedProblems = problemsRes.rows;
 
-    // If not enough unseen problems exist, stop cleanly and tell the host why
     if (selectedProblems.length < problemCount) {
       return res.status(409).json({
         error: `Only ${selectedProblems.length} unseen problems matched your filters, but ${problemCount} were requested. Try widening the rating range, removing tags, or lowering problemCount.`,
@@ -542,10 +505,8 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       });
     }
 
-    // Sort selected problems from easiest to hardest so points scale cleanly
     selectedProblems.sort((a, b) => (a.rating || 0) - (b.rating || 0));
 
-    // 8. Save match + participants + problems atomically using a PostgreSQL transaction
     const client = await pool.connect();
     let match;
     const matchProblems = [];
@@ -553,7 +514,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
     try {
       await client.query("BEGIN");
 
-      // 8a. Create the match row
       const matchRes = await client.query(
         `
           INSERT INTO matches (room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at)
@@ -564,7 +524,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       );
       match = matchRes.rows[0];
 
-      // 8b. Insert all players into match_participants
       for (const player of players) {
         await client.query(
           `
@@ -575,7 +534,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
         );
       }
 
-      // 8c. Insert all selected problems into match_problems
       for (let i = 0; i < selectedProblems.length; i++) {
         const prob = selectedProblems[i];
         const points = mode === "lockout" ? (i + 1) * 100 : 1;
@@ -609,7 +567,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       client.release();
     }
 
-    // 9. Mark the Redis room as ACTIVE, link the permanent matchId, and kick off BullMQ auto-polling
     const activeTtlSeconds = (durationMinutes + 30) * 60;
     await redis.hset(roomKey, {
       status: "ACTIVE",
@@ -619,7 +576,6 @@ router.post("/:code/start", requireAuth, async (req, res) => {
     await redis.expire(playersKey, activeTtlSeconds);
     await enqueueMatchSync(match.id);
 
-    // 10. Broadcast match start to everyone in the lobby, then respond to the host
     const matchPayload = {
       ...match,
       players: players.map((p) => ({

@@ -7,7 +7,10 @@ let socket = null;
 export function connectSocket(token) {
   if (!token) return null;
 
-  if (socket && socket.connected) {
+  if (socket && socket.auth?.token === token) {
+    if (!socket.connected) {
+      socket.connect();
+    }
     return socket;
   }
 

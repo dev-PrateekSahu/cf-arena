@@ -27,7 +27,7 @@ export default function RoomPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Load room details on mount (auto-join if opened via shared invite link)
+  // Load room details on mount (auto-redirect if active, auto-join if opened via invite link)
   useEffect(() => {
     let cancelled = false;
 
@@ -40,6 +40,12 @@ export default function RoomPage() {
         if (cancelled) return;
 
         const fetchedRoom = data.room;
+
+        if (fetchedRoom.status === "ACTIVE" && fetchedRoom.matchId) {
+          navigate(`/match/${fetchedRoom.matchId}`, { replace: true });
+          return;
+        }
+
         const isMember = fetchedRoom.players.some((p) => p.id === user.id);
 
         if (!isMember && fetchedRoom.status === "WAITING" && user.cf_verified) {
@@ -76,7 +82,7 @@ export default function RoomPage() {
     return () => {
       cancelled = true;
     };
-  }, [code, user.id, user.cf_verified]);
+  }, [code, user.id, user.cf_verified, navigate]);
 
   // Subscribe to real-time lobby updates over Socket.IO
   useEffect(() => {
