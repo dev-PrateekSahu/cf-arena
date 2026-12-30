@@ -90,7 +90,7 @@ async function createRankedMatch(playerIds) {
     const matchRes = await client.query(
       `
         INSERT INTO matches (room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at)
-        VALUES (NULL, 'lockout', TRUE, 'ACTIVE', $1, NOW(), NOW() + ($1 * INTERVAL '1 minute'))
+        VALUES (NULL, 'lockout', TRUE, 'ACTIVE', $1::int, NOW(), NOW() + make_interval(mins => $1::int))
         RETURNING id, room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at;
       `,
       [RANKED_DURATION_MINUTES]

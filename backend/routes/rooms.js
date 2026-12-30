@@ -536,7 +536,7 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       const matchRes = await client.query(
         `
           INSERT INTO matches (room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at)
-          VALUES ($1, $2, FALSE, 'ACTIVE', $3, NOW(), NOW() + ($3 * INTERVAL '1 minute'))
+          VALUES ($1, $2, FALSE, 'ACTIVE', $3::int, NOW(), NOW() + make_interval(mins => $3::int))
           RETURNING id, room_code, mode, is_ranked, status, duration_minutes, started_at, ends_at;
         `,
         [code, mode, durationMinutes]
