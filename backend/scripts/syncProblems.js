@@ -1,66 +1,70 @@
 import pool from "../config/db.js";
 
-async function syncProblems() {
-  const url = "https://codeforces.com/api/problemset.problems";
+const CF_PROBLEMSET_URL = "https://codeforces.com/api/problemset.problems";
+const BATCH_SIZE = 500;
 
+async function syncAllProblems() {
   try {
-    // 1. Fetch all problems from Codeforces API
-    console.log("Fetching problems from Codeforces...");
-    const res = await fetch(url);
+    console.log("Fetching full problemset from Codeforces API...");
+    const res = await fetch(CF_PROBLEMSET_URL);
     const data = await res.json();
 
-    if (data.status !== "OK") {
-      console.error("CF API Error:", data.comment);
-      return;
+    if (data.status !== "OK" || !data.result?.problems) {
+      throw new Error(`Codeforces API error: ${data.comment || "Invalid response"}`);
     }
 
-    // 2. Keep only problems that have a contestId, index, and rating
-    const ratedProblems = data.result.problems.filter((p) => {
-      if (
-        p.contestId !== undefined &&
-        p.index !== undefined &&
-        p.rating !== undefined
-      ) {
-        return true;
-      } else {
-        return false;
-      }
-    });
-
-    // Take just the first 50 for now so the loop finishes quickly
-    const problemsToSave = ratedProblems.slice(0, 50);
-    console.log(`Saving ${problemsToSave.length} problems into PostgreSQL...`);
-
-    // 3. Upsert query: insert if new, update if (contest_id, problem_index) already exists
-    const upsertQuery = `
-      INSERT INTO problems (contest_id, problem_index, name, rating, tags)
-      VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (contest_id, problem_index)
-      DO UPDATE SET
-        name = EXCLUDED.name,
-        rating = EXCLUDED.rating,
-        tags = EXCLUDED.tags;
-    `;
-
-    // 4. Loop through each problem and save it one by one
-    for (const p of problemsToSave) {
-      let tags = [];
-      if (Array.isArray(p.tags)) {
-        tags = p.tags;
-      }
-
-      const values = [p.contestId, p.index, p.name, p.rating, tags];
-      await pool.query(upsertQuery, values);
+    // Deduplicate by contestId-index to keep batch ON CONFLICT upserts safe
+    const uniqueMap = new Map();
+    for (const prob of data.result.problems) {
+      if (!prob.contestId || !prob.index || !prob.name) continue;
+      const key = `${prob.contestId}-${prob.index}`;
+      uniqueMap.set(key, {
+        contestId: prob.contestId,
+        index: prob.index,
+        name: prob.name,
+        rating: prob.rating ?? null,
+        tags: Array.isArray(prob.tags) ? prob.tags : [],
+      });
     }
 
-    // 5. Check total problems now stored in Neon PostgreSQL
-    const countRes = await pool.query("SELECT COUNT(*) FROM problems;");
-    console.log("Sync complete! Total problems in DB:", countRes.rows[0].count);
+    const problems = Array.from(uniqueMap.values());
+    console.log(`Fetched ${problems.length} unique problems. Upserting in batches of ${BATCH_SIZE}...`);
+
+    let synced = 0;
+
+    for (let i = 0; i < problems.length; i += BATCH_SIZE) {
+      const batch = problems.slice(i, i + BATCH_SIZE);
+      const values = [];
+      const placeholders = [];
+
+      for (let j = 0; j < batch.length; j++) {
+        const p = batch[j];
+        const base = j * 5;
+        placeholders.push(`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`);
+        values.push(p.contestId, p.index, p.name, p.rating, p.tags);
+      }
+
+      const query = `
+        INSERT INTO problems (contest_id, problem_index, name, rating, tags)
+        VALUES ${placeholders.join(", ")}
+        ON CONFLICT (contest_id, problem_index)
+        DO UPDATE SET
+          name = EXCLUDED.name,
+          rating = EXCLUDED.rating,
+          tags = EXCLUDED.tags;
+      `;
+
+      await pool.query(query, values);
+      synced += batch.length;
+      console.log(`Progress: ${synced} / ${problems.length}`);
+    }
+
+    console.log(`Done! Synced ${synced} problems into PostgreSQL.`);
   } catch (err) {
-    console.error("Sync failed:", err.message);
+    console.error("Failed to sync problems:", err.message);
   } finally {
     await pool.end();
   }
 }
 
-syncProblems();
+syncAllProblems();

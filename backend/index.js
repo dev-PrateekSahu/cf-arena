@@ -1,19 +1,61 @@
 import express from "express";
+import http from "node:http";
+import cors from "cors";
+import rateLimit from "express-rate-limit";
 import pool from "./config/db.js";
 import authRoutes from "./routes/auth.js";
 import cfRoutes from "./routes/cf.js";
 import roomRoutes from "./routes/rooms.js";
+import matchRoutes from "./routes/matches.js";
+import matchmakingRoutes from "./routes/matchmaking.js";
+import userRoutes from "./routes/users.js";
+import leaderboardRoutes from "./routes/leaderboard.js";
+import { initSocket } from "./config/socket.js";
+import { startMatchSyncWorker } from "./workers/matchSyncWorker.js";
+import { startMatchmakingLoop } from "./services/matchmakingService.js";
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
-// Parse incoming JSON request bodies
+// Needed when hosted behind Render/Railway/Nginx reverse proxies so rate limiting tracks real client IPs
+app.set("trust proxy", 1);
+
+app.use(
+  cors({
+    origin: process.env.FRONTEND_URL || "*",
+  })
+);
+
 app.use(express.json());
 
-// Mount auth routes under /api/auth
-app.use("/api/auth", authRoutes);
+// General API rate limit: 120 requests per minute per IP
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests. Please slow down and try again shortly" },
+});
+
+// Stricter rate limit on auth routes to prevent brute-force login/signup spam
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many authentication attempts. Please try again in 15 minutes" },
+});
+
+app.use("/api", apiLimiter);
+
+// Mount all routes
+app.use("/api/auth", authLimiter, authRoutes);
 app.use("/api/cf", cfRoutes);
 app.use("/api/rooms", roomRoutes);
+app.use("/api/matches", matchRoutes);
+app.use("/api/matchmaking", matchmakingRoutes);
+app.use("/api/users", userRoutes);
+app.use("/api/leaderboard", leaderboardRoutes);
 
 app.get("/health", (req, res) => {
   res.json({ status: "ok", message: "CF Arena API is running" });
@@ -81,6 +123,11 @@ app.get("/api/problems", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+const httpServer = http.createServer(app);
+initSocket(httpServer);
+startMatchSyncWorker();
+startMatchmakingLoop();
+
+httpServer.listen(PORT, () => {
+  console.log(`Server + Socket.IO running at http://localhost:${PORT}`);
 });

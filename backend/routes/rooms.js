@@ -4,6 +4,8 @@ import pool from "../config/db.js";
 import redis from "../config/redis.js";
 import requireAuth from "../middleware/auth.js";
 import { getCombinedSolvedSet } from "../services/cfService.js";
+import { getIO } from "../config/socket.js";
+import { enqueueMatchSync } from "../workers/matchSyncWorker.js";
 
 const router = express.Router();
 
@@ -185,7 +187,6 @@ router.post("/", requireAuth, async (req, res) => {
   }
 });
 
-
 // Helper: Reads a room Hash + player Set from Redis, then hydrates player profiles from PostgreSQL
 async function getRoomDetails(code) {
   const roomKey = `room:${code}`;
@@ -328,8 +329,12 @@ router.post("/:code/join", requireAuth, async (req, res) => {
     await redis.expire(roomKey, ROOM_TTL_SECONDS);
     await redis.expire(playersKey, ROOM_TTL_SECONDS);
 
-    // 7. Return the updated room with all players
+    // 7. Broadcast update and return the updated room with all players
     const updatedRoom = await getRoomDetails(code);
+    getIO().to(`room:${code}`).emit("room:updated", {
+      room: updatedRoom,
+    });
+
     return res.status(200).json({
       message: "Joined room successfully",
       room: updatedRoom,
@@ -341,7 +346,6 @@ router.post("/:code/join", requireAuth, async (req, res) => {
     });
   }
 });
-
 
 // POST /api/rooms/:code/leave — Leave a waiting room (transfers host or deletes if empty)
 router.post("/:code/leave", requireAuth, async (req, res) => {
@@ -380,9 +384,13 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
     // 5. Check who is left
     const remainingPlayers = await redis.smembers(playersKey);
 
-    // Case A: Nobody left -> delete both keys immediately
+    // Case A: Nobody left -> delete both keys immediately and notify subscribers
     if (remainingPlayers.length === 0) {
       await redis.del(roomKey, playersKey);
+      getIO().to(`room:${code}`).emit("room:closed", {
+        code: code,
+        message: "Room closed because all players left",
+      });
       return res.status(200).json({
         message: "Left room. Room was empty and has been closed",
         roomDeleted: true,
@@ -397,8 +405,13 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
       hostTransferred = true;
     }
 
-    // Case C (and B): Return the updated room state
+    // Case C (and B): Broadcast updated room state and respond
     const updatedRoom = await getRoomDetails(code);
+    getIO().to(`room:${code}`).emit("room:updated", {
+      room: updatedRoom,
+      hostTransferred: hostTransferred,
+    });
+
     return res.status(200).json({
       message: hostTransferred
         ? "Left room and transferred host to another player"
@@ -413,7 +426,6 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
     });
   }
 });
-
 
 // POST /api/rooms/:code/start — Host starts the battle, picks unseen problems, and creates a permanent match
 router.post("/:code/start", requireAuth, async (req, res) => {
@@ -597,7 +609,7 @@ router.post("/:code/start", requireAuth, async (req, res) => {
       client.release();
     }
 
-    // 9. Mark the Redis room as ACTIVE and link the permanent matchId
+    // 9. Mark the Redis room as ACTIVE, link the permanent matchId, and kick off BullMQ auto-polling
     const activeTtlSeconds = (durationMinutes + 30) * 60;
     await redis.hset(roomKey, {
       status: "ACTIVE",
@@ -605,21 +617,30 @@ router.post("/:code/start", requireAuth, async (req, res) => {
     });
     await redis.expire(roomKey, activeTtlSeconds);
     await redis.expire(playersKey, activeTtlSeconds);
+    await enqueueMatchSync(match.id);
 
-    // 10. Return the live match details
+    // 10. Broadcast match start to everyone in the lobby, then respond to the host
+    const matchPayload = {
+      ...match,
+      players: players.map((p) => ({
+        id: p.id,
+        username: p.username,
+        cf_handle: p.cf_handle,
+        elo: p.elo,
+        score: 0,
+      })),
+      problems: matchProblems,
+    };
+
+    getIO().to(`room:${code}`).emit("room:started", {
+      code: code,
+      matchId: match.id,
+      match: matchPayload,
+    });
+
     return res.status(201).json({
       message: "Match started successfully!",
-      match: {
-        ...match,
-        players: players.map((p) => ({
-          id: p.id,
-          username: p.username,
-          cf_handle: p.cf_handle,
-          elo: p.elo,
-          score: 0,
-        })),
-        problems: matchProblems,
-      },
+      match: matchPayload,
     });
   } catch (err) {
     console.error("Failed to start match:", err.message);

@@ -62,3 +62,46 @@ export async function getCombinedSolvedSet(cfHandles) {
 
   return combined;
 }
+
+
+
+// Fetches only the most recent submissions fresh from Codeforces (used during live matches)
+export async function getRecentAcceptedSubmissions(cfHandle, count = 20) {
+  const url = `https://codeforces.com/api/user.status?handle=${encodeURIComponent(
+    cfHandle.trim()
+  )}&from=1&count=${count}`;
+
+  let cfData;
+  try {
+    const cfRes = await fetch(url);
+    cfData = await cfRes.json();
+  } catch (err) {
+    throw new Error(`Could not reach Codeforces API for handle '${cfHandle}': ${err.message}`);
+  }
+
+  if (cfData.status !== "OK" || !Array.isArray(cfData.result)) {
+    throw new Error(
+      `Codeforces API failed for handle '${cfHandle}': ${cfData.comment || "Unknown error"}`
+    );
+  }
+
+  const accepted = [];
+  for (const sub of cfData.result) {
+    if (
+      sub.verdict === "OK" &&
+      sub.problem &&
+      sub.problem.contestId &&
+      sub.problem.index &&
+      sub.creationTimeSeconds
+    ) {
+      accepted.push({
+        problemKey: `${sub.problem.contestId}-${sub.problem.index}`,
+        contestId: sub.problem.contestId,
+        problemIndex: sub.problem.index,
+        creationTimeSeconds: sub.creationTimeSeconds,
+      });
+    }
+  }
+
+  return accepted;
+}
