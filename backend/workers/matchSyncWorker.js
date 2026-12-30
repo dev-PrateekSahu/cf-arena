@@ -8,6 +8,8 @@ const POLL_INTERVAL_MS = 12000; // Poll Codeforces every 12 seconds while match 
 // BullMQ requires its own dedicated ioredis connections with maxRetriesPerRequest: null
 const queueConnection = redis.duplicate({ maxRetriesPerRequest: null });
 const workerConnection = redis.duplicate({ maxRetriesPerRequest: null });
+queueConnection.on("error", (err) => console.error("[BullMQ Queue Redis]", err.message));
+workerConnection.on("error", (err) => console.error("[BullMQ Worker Redis]", err.message));
 
 export const matchSyncQueue = new Queue(QUEUE_NAME, {
   connection: queueConnection,
