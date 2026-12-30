@@ -337,9 +337,9 @@ export default function DashboardPage() {
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-white text-sm"
                 >
                   <option value="lockout">Lockout</option>
-                  <option value="icpc" disabled>
+                  {/* <option value="icpc" disabled>
                     ICPC (Coming Soon)
-                  </option>
+                  </option> */}
                 </select>
               </div>
 
