@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Swords } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
 export default function SignupPage() {
-  const { signup } = useAuth();
+  const { user, loading, signup } = useAuth();
   const navigate = useNavigate();
 
   const [username, setUsername] = useState("");
@@ -12,6 +12,10 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  if (!loading && user) {
+    return <Navigate to="/" replace />;
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();

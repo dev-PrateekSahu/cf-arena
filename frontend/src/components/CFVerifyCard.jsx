@@ -19,9 +19,9 @@ export default function CFVerifyCard() {
     setLoading(true);
 
     try {
-      const data = await apiRequest("/api/cf/start", {
+      const data = await apiRequest("/api/cf/verify/start", {
         method: "POST",
-        body: { cf_handle: cfHandle.trim(), handle: cfHandle.trim() },
+        body: { cf_handle: cfHandle.trim() },
       });
       setChallenge(data);
     } catch (err) {
@@ -36,9 +36,8 @@ export default function CFVerifyCard() {
     setLoading(true);
 
     try {
-      await apiRequest("/api/cf/verify", {
+      await apiRequest("/api/cf/verify/confirm", {
         method: "POST",
-        body: { cf_handle: cfHandle.trim(), handle: cfHandle.trim() },
       });
       setSuccessMsg("Codeforces handle verified! You can now enter battles.");
       setChallenge(null);
@@ -51,11 +50,10 @@ export default function CFVerifyCard() {
   };
 
   const problemUrl =
-    challenge?.problemUrl ||
-    challenge?.problem?.url ||
-    (challenge?.contestId && challenge?.problemIndex
-      ? `https://codeforces.com/contest/${challenge.contestId}/problem/${challenge.problemIndex}`
-      : "https://codeforces.com/problemset/problem/4/A");
+    challenge?.problem?.url || "https://codeforces.com/problemset/problem/4/A";
+  const problemLabel = challenge?.problem
+    ? `${challenge.problem.contest_id}${challenge.problem.problem_index} — ${challenge.problem.name}`
+    : "Open Codeforces Problem";
 
   return (
     <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-6 mb-6">
@@ -66,7 +64,9 @@ export default function CFVerifyCard() {
             Verify your Codeforces handle to unlock battles
           </h2>
           <p className="text-sm text-slate-300 mt-1">
-            Enter your handle, submit a deliberate <span className="font-mono text-amber-300">COMPILATION_ERROR</span> to the target problem, then click verify.
+            Enter your handle, submit a deliberate{" "}
+            <span className="font-mono text-amber-300">COMPILATION_ERROR</span> to the assigned
+            problem within 2 minutes, then click verify.
           </p>
         </div>
       </div>
@@ -106,8 +106,12 @@ export default function CFVerifyCard() {
         <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
           <p className="text-sm text-slate-200">
             1. Open the problem below and submit invalid code (so Codeforces gives a{" "}
-            <span className="font-mono text-amber-300">COMPILATION_ERROR</span>) using handle{" "}
-            <span className="font-mono font-semibold text-white">{cfHandle}</span>:
+            <span className="font-mono text-amber-300">COMPILATION_ERROR</span>) within 2 minutes
+            using handle{" "}
+            <span className="font-mono font-semibold text-white">
+              {challenge.cf_handle || cfHandle}
+            </span>
+            :
           </p>
 
           <a
@@ -116,7 +120,7 @@ export default function CFVerifyCard() {
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-400 hover:underline"
           >
-            <span>Open Codeforces Problem</span>
+            <span>{problemLabel}</span>
             <ExternalLink className="w-4 h-4" />
           </a>
 

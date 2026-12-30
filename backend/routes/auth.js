@@ -18,7 +18,6 @@ router.post("/signup", async (req, res) => {
     const rawEmail = req.body.email;
     const password = req.body.password;
 
-    // 1. Validate that all fields were provided as strings
     if (
       typeof rawUsername !== "string" ||
       typeof rawEmail !== "string" ||
@@ -50,35 +49,41 @@ router.post("/signup", async (req, res) => {
       });
     }
 
-    // 2. Hash the password with 10 salt rounds
+    // Enforce case-insensitive username uniqueness to match /api/users/:username
+    const existingRes = await pool.query(
+      "SELECT id FROM users WHERE LOWER(username) = LOWER($1) OR email = $2 LIMIT 1;",
+      [username, email]
+    );
+
+    if (existingRes.rows.length > 0) {
+      return res.status(409).json({
+        error: "Username or email is already taken",
+      });
+    }
+
     const saltRounds = 10;
     const passwordHash = await bcrypt.hash(password, saltRounds);
 
-    // 3. Insert into PostgreSQL and return safe columns only (no password_hash)
     const insertQuery = `
       INSERT INTO users (username, email, password_hash)
       VALUES ($1, $2, $3)
       RETURNING id, username, email, cf_handle, cf_verified, elo, created_at;
     `;
-    const values = [username, email, passwordHash];
-    const result = await pool.query(insertQuery, values);
+    const result = await pool.query(insertQuery, [username, email, passwordHash]);
     const newUser = result.rows[0];
 
-    // 4. Sign a JWT valid for 7 days
     const token = jwt.sign(
       { userId: newUser.id, username: newUser.username },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );
 
-    // 5. Return 201 Created with token and user info
     return res.status(201).json({
       message: "Signup successful",
       token: token,
       user: newUser,
     });
   } catch (err) {
-    // PostgreSQL error code 23505 = UNIQUE constraint violation (duplicate username or email)
     if (err.code === "23505") {
       return res.status(409).json({
         error: "Username or email is already taken",
@@ -103,7 +108,6 @@ router.post("/login", async (req, res) => {
     const rawEmail = req.body.email;
     const password = req.body.password;
 
-    // 1. Validate that email and password were sent as strings
     if (typeof rawEmail !== "string" || typeof password !== "string") {
       return res.status(400).json({
         error: "email and password are required",
@@ -118,7 +122,6 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    // 2. Find the user by email (fetching password_hash so bcrypt can verify it)
     const selectQuery = `
       SELECT id, username, email, password_hash, cf_handle, cf_verified, elo, created_at
       FROM users
@@ -133,8 +136,6 @@ router.post("/login", async (req, res) => {
     }
 
     const user = result.rows[0];
-
-    // 3. Compare plain password against the stored bcrypt hash
     const isMatch = await bcrypt.compare(password, user.password_hash);
 
     if (!isMatch) {
@@ -143,14 +144,12 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    // 4. Sign a fresh JWT valid for 7 days
     const token = jwt.sign(
       { userId: user.id, username: user.username },
       process.env.JWT_SECRET,
       { expiresIn: "7d" }
     );
 
-    // 5. Build a safe user object (explicitly leaving password_hash out)
     const safeUser = {
       id: user.id,
       username: user.username,
@@ -173,7 +172,6 @@ router.post("/login", async (req, res) => {
     });
   }
 });
-
 
 router.get("/me", requireAuth, async (req, res) => {
   try {

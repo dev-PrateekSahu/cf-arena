@@ -4,7 +4,7 @@ import requireAuth from "../middleware/auth.js";
 
 const router = express.Router();
 
-// GET /api/users/me — Logged-in user's profile + activeMatchId (for auto-rejoin on frontend refresh)
+// GET /api/users/me — Logged-in user's profile + activeMatchId
 router.get("/me", requireAuth, async (req, res) => {
   try {
     const userId = req.user.userId;
@@ -81,18 +81,28 @@ router.get("/:username", async (req, res) => {
       [user.id]
     );
 
+    // Compute globalRank using the exact same tie-breaker as /api/leaderboard (elo DESC, wins DESC, id ASC)
     let globalRank = null;
     if (user.cf_verified) {
       const rankRes = await pool.query(
         `
-          SELECT (COUNT(*) + 1)::int AS rank
-          FROM users
-          WHERE cf_verified = TRUE
-            AND (elo > $1 OR (elo = $1 AND id < $2));
+          WITH ranked AS (
+            SELECT
+              u.id,
+              ROW_NUMBER() OVER (
+                ORDER BY u.elo DESC, COUNT(m.id) FILTER (WHERE m.winner_id = u.id) DESC, u.id ASC
+              )::int AS rank
+            FROM users u
+            LEFT JOIN match_participants mp ON mp.user_id = u.id
+            LEFT JOIN matches m ON m.id = mp.match_id AND m.status = 'FINISHED'
+            WHERE u.cf_verified = TRUE
+            GROUP BY u.id
+          )
+          SELECT rank FROM ranked WHERE id = $1;
         `,
-        [user.elo, user.id]
+        [user.id]
       );
-      globalRank = rankRes.rows[0].rank;
+      globalRank = rankRes.rows[0]?.rank ?? null;
     }
 
     const stats = statsRes.rows[0];

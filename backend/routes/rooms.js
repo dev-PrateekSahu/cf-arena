@@ -6,6 +6,7 @@ import requireAuth from "../middleware/auth.js";
 import { getCombinedSolvedSet } from "../services/cfService.js";
 import { getIO } from "../config/socket.js";
 import { enqueueMatchSync } from "../workers/matchSyncWorker.js";
+import { leaveMatchmakingQueue } from "../services/matchmakingService.js";
 
 const router = express.Router();
 
@@ -179,7 +180,6 @@ router.post("/", requireAuth, async (req, res) => {
   }
 });
 
-// Helper: Reads a room Hash + player Set from Redis, then hydrates player profiles from PostgreSQL
 async function getRoomDetails(code) {
   const roomKey = `room:${code}`;
   const playersKey = `room:${code}:players`;
@@ -327,7 +327,7 @@ router.post("/:code/join", requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/rooms/:code/leave — Leave a waiting room (transfers host or deletes if empty)
+// POST /api/rooms/:code/leave — Leave a waiting room
 router.post("/:code/leave", requireAuth, async (req, res) => {
   try {
     const code = req.params.code.trim().toUpperCase();
@@ -398,7 +398,7 @@ router.post("/:code/leave", requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/rooms/:code/start — Host starts the battle, picks unseen problems, and creates a permanent match
+// POST /api/rooms/:code/start — Host starts the battle
 router.post("/:code/start", requireAuth, async (req, res) => {
   try {
     const code = req.params.code.trim().toUpperCase();
@@ -432,6 +432,25 @@ router.post("/:code/start", requireAuth, async (req, res) => {
     }
 
     const playerIds = rawPlayerIds.map((id) => Number(id));
+
+    // Prevent starting if any player in the lobby is already in another ACTIVE match
+    const busyRes = await pool.query(
+      `
+        SELECT u.username
+        FROM match_participants mp
+        JOIN matches m ON m.id = mp.match_id
+        JOIN users u ON u.id = mp.user_id
+        WHERE mp.user_id = ANY($1::int[]) AND m.status = 'ACTIVE'
+        LIMIT 1;
+      `,
+      [playerIds]
+    );
+
+    if (busyRes.rows.length > 0) {
+      return res.status(409).json({
+        error: `${busyRes.rows[0].username} is already in an active match`,
+      });
+    }
 
     const playersRes = await pool.query(
       `
@@ -566,6 +585,9 @@ router.post("/:code/start", requireAuth, async (req, res) => {
     } finally {
       client.release();
     }
+
+    // Pull any lobby players out of the ranked matchmaking queue
+    await Promise.all(playerIds.map((id) => leaveMatchmakingQueue(id)));
 
     const activeTtlSeconds = (durationMinutes + 30) * 60;
     await redis.hset(roomKey, {
