@@ -1,4 +1,11 @@
-# CF Arena
+# ⚔️ CF Arena
+
+[![Live App](https://img.shields.io/badge/Live_App-Vercel-000000?style=for-the-badge&logo=vercel)](https://cf-arena-plum.vercel.app)
+[![API Health](https://img.shields.io/badge/API-Render-46E3B7?style=for-the-badge&logo=render&logoColor=black)](https://cf-arena-bcm8.onrender.com/health)
+[![Node.js](https://img.shields.io/badge/Node.js_20+-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-316192?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Redis](https://img.shields.io/badge/Redis-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://redis.io/)
+[![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
 
 A real-time competitive programming battle platform built on top of Codeforces. Compete in Elo-ranked 1v1 Lockout duels or custom private lobbies with automated submission tracking, unseen problem selection, and live leaderboards.
 
@@ -138,3 +145,16 @@ npm run dev
 ```
 
 Open `http://localhost:5173`.
+
+---
+
+## Roadmap
+
+- [ ] **ICPC Race Mode:** Many-to-many `match_solves` schema supporting multiple solvers per problem with wrong-submission time penalties (`+20 min`).
+- [ ] **Spectator Mode:** Public read-only links for live matches.
+
+---
+
+## License
+
+MIT
